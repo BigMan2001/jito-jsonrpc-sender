@@ -1,6 +1,13 @@
 #![doc = include_str!("../README.md")]
 
-use std::{env, error::Error, time::Duration};
+use std::{
+    env,
+    error::Error,
+    fs::OpenOptions,
+    io::{self, Write},
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use reqwest::{
     blocking::Client,
@@ -62,5 +69,44 @@ impl JitoClient {
             .filter(|signature| !signature.is_empty())
             .map(str::to_owned)
             .ok_or_else(|| "Jito response did not contain a transaction signature".into())
+    }
+
+    /// Submits one transaction and records when the request started and how long it took.
+    pub fn send_with_receipt(&self, signed_transaction_base64: &str) -> Result<SubmissionReceipt> {
+        let submitted_at = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+        let submitted_at_unix_ms = u64::try_from(submitted_at)?;
+        let started = Instant::now();
+        let signature = self.send_transaction(signed_transaction_base64)?;
+        let response_time_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        Ok(SubmissionReceipt {
+            signature,
+            submitted_at_unix_ms,
+            response_time_ms,
+        })
+    }
+}
+
+/// A successful submission response from Jito. Check the signature for on-chain status.
+pub struct SubmissionReceipt {
+    pub signature: String,
+    pub submitted_at_unix_ms: u64,
+    pub response_time_ms: u64,
+}
+
+impl SubmissionReceipt {
+    /// Appends the public signature and timing fields to a JSON Lines file.
+    pub fn append_jsonl(&self, path: impl AsRef<Path>) -> io::Result<()> {
+        let record = json!({
+            "signature": self.signature,
+            "submitted_at_unix_ms": self.submitted_at_unix_ms,
+            "response_time_ms": self.response_time_ms,
+        });
+        let line = format!("{record}\n");
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?
+            .write_all(line.as_bytes())
     }
 }
